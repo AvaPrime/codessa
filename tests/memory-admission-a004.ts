@@ -1,8 +1,15 @@
 /**
  * A-004 matrix. Decision records are not MemoryManager entries.
+ * G-001: PROMOTE through admitToStore requires a governed permit (test permit here).
+ * storeMemory is no longer a promotion call site.
  */
 import { CodesssaKernel } from "../core/codessa-kernel";
-import { admitToStore, clearAdmissionDecisions, listAdmissionDecisions } from "../memory/admission";
+import {
+  admitToStore,
+  clearAdmissionDecisions,
+  issueGovernedTransitionPermitForTests,
+  listAdmissionDecisions,
+} from "../memory/admission";
 import { MemoryManager } from "../memory/memory-manager";
 
 const candidate = {
@@ -27,16 +34,32 @@ async function main(): Promise<void> {
   const missing = await admitToStore(manager, { candidate });
   const kernel = new CodesssaKernel();
   await kernel.initialize();
+  // G-001: storeMemory must not promote even with a full PROMOTE payload.
   await kernel.storeMemory({
     candidate: {
-      candidate_id: "CAND-P",
-      content: "healthy endpoint",
+      candidate_id: "CAND-P-BLOCKED",
+      content: "healthy endpoint via storeMemory",
       observation_refs: ["OBS-001"],
       source_refs: ["deployment-monitor"],
     },
-    outcome: { decision_id: "DEC-P", candidate_id: "CAND-P", outcome: "PROMOTE" },
+    outcome: { decision_id: "DEC-P-BLOCKED", candidate_id: "CAND-P-BLOCKED", outcome: "PROMOTE" },
   });
-  const promoted = await kernel.queryMemory("healthy endpoint");
+  const blocked = await kernel.queryMemory("healthy endpoint via storeMemory");
+  const permit = issueGovernedTransitionPermitForTests();
+  const promotedResult = await admitToStore(
+    manager,
+    {
+      candidate: {
+        candidate_id: "CAND-P",
+        content: "healthy endpoint",
+        observation_refs: ["OBS-001"],
+        source_refs: ["deployment-monitor"],
+      },
+      outcome: { decision_id: "DEC-P", candidate_id: "CAND-P", outcome: "PROMOTE" },
+    },
+    permit,
+  );
+  const promoted = promotedResult.promoted ? [await manager.get("DEC-P")] : [];
   const rejectRecord = listAdmissionDecisions().find((item) => item.decision_id === "DEC-R");
   const quarantineRecord = listAdmissionDecisions().find((item) => item.decision_id === "DEC-Q");
   const report = {
@@ -53,8 +76,10 @@ async function main(): Promise<void> {
       quarantineRecord.source_refs.join() === "deployment-monitor",
     PROMOTE_IS_NOT_A_NON_PROMOTION_RECORD:
       promoted.length === 1 &&
-      promoted[0].metadata.promotion_decision_id === "DEC-P" &&
+      promoted[0] !== null &&
+      promoted[0]!.metadata.promotion_decision_id === "DEC-P" &&
       !listAdmissionDecisions().some((item) => item.decision_id === "DEC-P"),
+    STOREMEMORY_CANNOT_PROMOTE: blocked.length === 0,
     MISSING_OUTCOME_DOES_NOT_INVENT_REJECT:
       !missing.promoted && !missing.decision && !listAdmissionDecisions().some((item) => item.outcome === "REJECT" && item.decision_id !== "DEC-R"),
     CONFLICT_STAYS_ON_THE_RECORD: rejectRecord?.observation_refs.join() === "OBS-A,OBS-B",

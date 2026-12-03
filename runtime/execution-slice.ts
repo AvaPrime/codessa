@@ -1,9 +1,14 @@
 /**
  * One request through the canonical lifecycle.
  * The model may speak. It may not commit, observe, promote, or rewrite the contract.
+ *
+ * G-001: runSlice is the sole production path authorized to cause the governed
+ * memory transition (admitToStore write of promoted memory). It mints a
+ * GovernedTransitionPermit and passes it to admitToStore. executeTask and
+ * storeMemory must not mint a permit or call admitToStore.
  */
 import { createHash } from "crypto";
-import { admitToStore, AdmissionRequest, listAdmissionDecisions } from "../memory/admission";
+import { admitToStore, AdmissionRequest, issueGovernedTransitionPermit, listAdmissionDecisions } from "../memory/admission";
 import { registerProvider, route } from "./model-router";
 import { run as runCore } from "./codessa-core";
 
@@ -245,7 +250,9 @@ export async function runSlice(
           }
         : undefined,
   };
-  const admitted = await admitToStore(store, admission);
+  // G-001: only this path issues a permit for admitToStore promotion writes.
+  const transitionPermit = issueGovernedTransitionPermit();
+  const admitted = await admitToStore(store, admission, transitionPermit);
   promoted = admitted.promoted;
   const core = await runCore({
     request: {
