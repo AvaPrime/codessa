@@ -2,7 +2,6 @@ import { EventEmitter } from 'events';
 import { RegistryManager, Agent } from '../registry/registry-manager';
 import { ModelRouter } from '../model_router/model-router';
 import { MemoryManager } from '../memory/memory-manager';
-import { admitToStore } from '../memory/admission';
 import { CallerRequest, handleRequest } from '../runtime/caller';
 import { GoalDecomposer } from '../planner/decomposer/goalDecomposer';
 import { Scheduler } from '../planner/scheduler/taskQueue';
@@ -190,13 +189,11 @@ class CodesssaKernel extends EventEmitter {
     // Execute the task through the selected model
     const result = await model.execute(task.content, task.metadata);
     
-    // storeInMemory is no longer promotion. A model result is not stored.
+    // G-001: executeTask is LEGACY / non-transitioning. storeInMemory must not
+    // call admitToStore or otherwise cause a governed memory promotion. Model
+    // results are not stored as promoted memory from this path.
     if (task.metadata?.storeInMemory) {
-      await admitToStore(this.memoryManager, {
-        candidate: task.metadata.candidate,
-        outcome: task.metadata.outcome,
-        model_result: result
-      });
+      // Intentionally non-transitioning: no admitToStore, no MemoryManager write.
     }
 
     return result;
@@ -228,12 +225,14 @@ class CodesssaKernel extends EventEmitter {
     return results;
   }
 
-  async storeMemory(data: any): Promise<void> {
+  /**
+   * G-001: storeMemory is LEGACY / non-transitioning.
+   * It must not call admitToStore or write promoted memory.
+   * Canonical promotion goes through runGoverned → runSlice → admitToStore(permit).
+   */
+  async storeMemory(_data: any): Promise<void> {
     this.ensureInitialized();
-    const admitted = await admitToStore(this.memoryManager, data);
-    if (admitted.promoted && admitted.record) {
-      this.emit('memory.stored', admitted.record);
-    }
+    // Intentionally non-transitioning: no admitToStore, no MemoryManager write.
   }
 
   // Guild Operations

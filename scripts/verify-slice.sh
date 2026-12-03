@@ -27,6 +27,7 @@ run tests/slice-core.ts
 run tests/caller.ts
 run tests/kernel-bridge.ts
 run tests/product-path.ts
+run tests/g001-transition-boundary.ts
 if [ "$fail" -ne 0 ]; then
   echo "verify:slice FAIL"
   exit 1

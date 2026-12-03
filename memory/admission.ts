@@ -1,6 +1,22 @@
 /**
  * A-003 admission gate plus A-004 non-promotion records.
  * MemoryManager.store remains a map write. Decision records are not memory.
+ *
+ * G-001 — Canonical governed transition boundary
+ * -----------------------------------------------
+ * The governed state transition is: admitToStore writing a promoted record
+ * into the memory store (MemoryManager.store) after admit() returns PROMOTE.
+ *
+ * Exact authorized production path:
+ *   runGoverned → handleRequest → runSlice → admitToStore(store, request, permit)
+ *   where permit was issued for that runSlice invocation.
+ *
+ * admit() alone does not transition. REJECT/QUARANTINE decision records are
+ * not MemoryManager promotion. A PROMOTE decision without a valid permit
+ * must not write promoted memory.
+ *
+ * Alternate production paths (executeTask, storeMemory) must not call
+ * admitToStore with a permit and must not independently cause this transition.
  */
 
 export type AdmissionOutcome = "PROMOTE" | "REJECT" | "QUARANTINE";
@@ -51,8 +67,18 @@ export interface AdmissionResult {
   };
 }
 
+/**
+ * Opaque permit required for admitToStore to write promoted memory.
+ * Only objects returned by issueGovernedTransitionPermit are valid.
+ * Forged plain objects are rejected (WeakSet identity).
+ */
+export type GovernedTransitionPermit = {
+  readonly __brand: "GovernedTransitionPermit";
+};
+
 const OUTCOMES = new Set(["PROMOTE", "REJECT", "QUARANTINE"]);
 const decisions = new Map<string, AdmissionDecisionRecord>();
+const governedPermits = new WeakSet<object>();
 
 export function listAdmissionDecisions(): AdmissionDecisionRecord[] {
   return [...decisions.values()];
@@ -60,6 +86,30 @@ export function listAdmissionDecisions(): AdmissionDecisionRecord[] {
 
 export function clearAdmissionDecisions(): void {
   decisions.clear();
+}
+
+/**
+ * Issue a permit for the canonical governed transition (MemoryManager promotion).
+ *
+ * Production: only runtime/execution-slice.runSlice may call this.
+ * Tests: use issueGovernedTransitionPermitForTests (same issuer; named for clarity).
+ *
+ * Importing and calling this from executeTask/storeMemory (or any other
+ * production path) would be a G-001 regression — covered by boundary tests.
+ */
+export function issueGovernedTransitionPermit(): GovernedTransitionPermit {
+  const permit = Object.freeze({ __brand: "GovernedTransitionPermit" as const });
+  governedPermits.add(permit);
+  return permit;
+}
+
+/** TEST_ONLY alias — same mechanics as issueGovernedTransitionPermit. */
+export function issueGovernedTransitionPermitForTests(): GovernedTransitionPermit {
+  return issueGovernedTransitionPermit();
+}
+
+export function isGovernedTransitionPermit(value: unknown): value is GovernedTransitionPermit {
+  return typeof value === "object" && value !== null && governedPermits.has(value);
 }
 
 export function admit(request: AdmissionRequest | null | undefined): AdmissionResult {
@@ -111,12 +161,29 @@ export function admit(request: AdmissionRequest | null | undefined): AdmissionRe
   return { promoted: false, reason: outcome.outcome, decision };
 }
 
+/**
+ * G-001 canonical transition function.
+ *
+ * Writes promoted memory only when:
+ * 1. admit() accepts PROMOTE, and
+ * 2. a valid GovernedTransitionPermit is supplied (issued for the governed path).
+ *
+ * Without a valid permit, PROMOTE does not write and promoted is false.
+ * REJECT/QUARANTINE still record non-promotion decisions without a permit.
+ */
 export async function admitToStore(
   store: { store(data: any): Promise<void> },
   request: AdmissionRequest | null | undefined,
+  permit?: GovernedTransitionPermit | null,
 ): Promise<AdmissionResult> {
   const result = admit(request);
   if (result.promoted && result.record) {
+    if (!isGovernedTransitionPermit(permit)) {
+      return {
+        promoted: false,
+        reason: "canonical governed transition permit required",
+      };
+    }
     await store.store(result.record);
   }
   return result;
